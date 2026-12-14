@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-$AppVersion = '1.0.0'
+$AppVersion = '1.1.0'
 $UpdateBase = 'https://raw.githubusercontent.com/sheikhzohan332-bit/PhoneHub/main'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -17,6 +17,9 @@ $script:Adb     = $null
 $script:Running = @{}   # serial -> @{ Proc; Slot; Name; Log }
 $script:Known   = @{}   # serial -> last seen adb state
 $script:Busy    = $false
+$script:SavedFile = Join-Path $script:AppDir 'devices.txt'   # IP phones to keep connected
+$script:Tick    = 0
+$script:Reconn  = @{}   # address -> background 'adb connect' process
 if (-not (Test-Path $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir | Out-Null }
 
 # ---------------------------------------------------------------- tools
@@ -83,8 +86,77 @@ function State-Text([string]$s) {
     switch ($s) {
         'device'       { 'Ready' }
         'unauthorized' { 'Tap ALLOW on the phone' }
-        'offline'      { 'Offline - replug cable' }
+        'offline'      { 'Offline - reconnecting' }
+        'saved'        { 'Not reachable - retrying' }
         default        { $s }
+    }
+}
+
+# ---------------------------------------------------------------- IP / WiFi phones
+function Get-Saved {
+    if (-not (Test-Path $script:SavedFile)) { return @() }
+    return @(Get-Content $script:SavedFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+function Save-Address([string]$a) {
+    if (@(Get-Saved) -notcontains $a) { Add-Content -Path $script:SavedFile -Value $a }
+}
+function Forget-Address([string]$a) {
+    Set-Content -Path $script:SavedFile -Value @(Get-Saved | Where-Object { $_ -ne $a })
+}
+function Is-NetSerial([string]$s) { return ($s -match '^[\d.]+:\d+$') }
+
+# Runs adb and returns its output, keeping the window responsive
+function Invoke-Adb([string]$argLine, [int]$timeoutMs = 15000) {
+    if (-not $script:Adb) { return 'adb not found - install scrcpy first' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $script:Adb
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $o = $p.StandardOutput.ReadToEndAsync()
+    $e = $p.StandardError.ReadToEndAsync()
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.WaitForExit(100)) {
+        [System.Windows.Forms.Application]::DoEvents()
+        if ($sw.ElapsedMilliseconds -gt $timeoutMs) { try { $p.Kill() } catch { }; return 'timed out - phone not reachable' }
+    }
+    [void]$o.Wait(1500); [void]$e.Wait(1500)
+    $out = ''
+    if ($o.IsCompleted) { $out += $o.Result }
+    if ($e.IsCompleted) { $out += $e.Result }
+    return $out.Trim()
+}
+
+function Connect-Address([string]$addr) {
+    Log "Connecting to $addr ..."
+    $r = Invoke-Adb "connect $addr" 20000
+    Log "  $r"
+    return ($r -match 'connected to')
+}
+
+function Wait-Ui([int]$ms) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 50 }
+}
+
+# Keep saved IP phones connected (runs in the background, never blocks)
+function Reconnect-Saved($devs) {
+    $script:Tick++
+    if (-not $script:Adb -or ($script:Tick % 4) -ne 1) { return }
+    foreach ($a in Get-Saved) {
+        $d = $devs | Where-Object { $_.Serial -eq $a } | Select-Object -First 1
+        if ($d -and $d.State -eq 'device') { continue }
+        $prev = $script:Reconn[$a]
+        if ($prev -and -not $prev.HasExited) { continue }
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $script:Adb
+        $psi.Arguments = "connect $a"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        try { $script:Reconn[$a] = [System.Diagnostics.Process]::Start($psi) } catch { }
     }
 }
 
@@ -196,6 +268,8 @@ $btnStartAll = New-Btn 'Start ALL'      12 296 120
 $btnStopAll  = New-Btn 'Stop ALL'      140 296 120
 $btnStartSel = New-Btn 'Start selected' 276 296 130
 $btnStopSel  = New-Btn 'Stop selected'  414 296 130
+$btnAddIp    = New-Btn 'Add by IP...'   560 296 110
+$btnToWifi   = New-Btn 'USB -> WiFi'    678 296 110
 
 $grp = New-Object System.Windows.Forms.GroupBox
 $grp.Text = 'Options (apply to phones started after a change)'
@@ -284,7 +358,13 @@ function Start-Phone([string]$serial, [string]$name) {
         $y = $wa.Y + 32 + [int][Math]::Floor($slot / $cols) * 36
         $opts.Add("--window-x=$x"); $opts.Add("--window-y=$y"); $opts.Add("--window-height=$h")
     }
-    if ($numMax.Value -gt 0) { $opts.Add("--max-size=$([int]$numMax.Value)") }
+    $max = [int]$numMax.Value
+    if (Is-NetSerial $serial) {
+        # over WiFi / internet: smaller picture + lower bitrate = less lag
+        if ($max -eq 0 -or $max -gt 800) { $max = 800 }
+        $opts.Add('--video-bit-rate=2M')
+    }
+    if ($max -gt 0) { $opts.Add("--max-size=$max") }
     if ($chkScreen.Checked)  { $opts.Add('--turn-screen-off') }
     if ($chkAwake.Checked)   { $opts.Add('--stay-awake') }
     if ($chkTop.Checked)     { $opts.Add('--always-on-top') }
@@ -345,6 +425,12 @@ function Refresh-List {
         }
 
         $devs = @(Get-Devices)
+        Reconnect-Saved $devs
+        foreach ($a in Get-Saved) {
+            if (-not ($devs | Where-Object { $_.Serial -eq $a })) {
+                $devs += [pscustomobject]@{ Serial = $a; State = 'saved'; Name = $a }
+            }
+        }
         $seen = @{}
         $lv.BeginUpdate()
         foreach ($d in $devs) {
@@ -357,9 +443,9 @@ function Refresh-List {
                 [void]$item.SubItems.Add('')
                 [void]$item.SubItems.Add('')
                 [void]$lv.Items.Add($item)
-                Log "Connected: $($d.Name) ($($d.Serial))"
+                if ($d.State -ne 'saved') { Log "Connected: $($d.Name) ($($d.Serial))" }
             }
-            $item.Text = $d.Name
+            if ($d.State -ne 'saved') { $item.Text = $d.Name }
             $item.Tag = $d
             $item.SubItems[2].Text = State-Text $d.State
             $prev = $script:Known[$d.Serial]
@@ -401,7 +487,110 @@ function Stop-Items($items) {
     Refresh-List
 }
 
+function Show-AddDialog {
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = 'Add phone by IP'
+    $d.ClientSize = New-Object System.Drawing.Size(450, 250)
+    $d.StartPosition = 'CenterParent'
+    $d.FormBorderStyle = 'FixedDialog'
+    $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $d.Font = $form.Font
+
+    function Add-Lbl($t, $x, $y, $w, $h) {
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $t; $l.Location = New-Object System.Drawing.Point($x, $y); $l.Size = New-Object System.Drawing.Size($w, $h)
+        $d.Controls.Add($l)
+    }
+    function Add-Tb($x, $y, $w) {
+        $t = New-Object System.Windows.Forms.TextBox
+        $t.Location = New-Object System.Drawing.Point($x, $y); $t.Size = New-Object System.Drawing.Size($w, 24)
+        $d.Controls.Add($t); return $t
+    }
+    Add-Lbl 'Phone address  (IP:port, e.g. 100.101.5.20:5555)' 14 12 420 20
+    $tbAddr = Add-Tb 14 34 420
+    Add-Lbl "First time with Android 'Wireless debugging'? Fill these from 'Pair device with pairing code'. Otherwise leave empty." 14 74 420 38
+    Add-Lbl 'Pair address (IP:port)' 14 116 250 20
+    $tbPair = Add-Tb 14 138 250
+    Add-Lbl 'Pairing code' 280 116 154 20
+    $tbCode = Add-Tb 280 138 154
+
+    $ok = New-Object System.Windows.Forms.Button
+    $ok.Text = 'Connect'; $ok.Location = New-Object System.Drawing.Point(244, 200); $ok.Size = New-Object System.Drawing.Size(92, 32)
+    $ok.DialogResult = 'OK'; $d.Controls.Add($ok); $d.AcceptButton = $ok
+    $cancel = New-Object System.Windows.Forms.Button
+    $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(342, 200); $cancel.Size = New-Object System.Drawing.Size(92, 32)
+    $cancel.DialogResult = 'Cancel'; $d.Controls.Add($cancel); $d.CancelButton = $cancel
+
+    if ($d.ShowDialog($form) -ne 'OK') { return }
+    $addr = $tbAddr.Text.Trim()
+    if (-not $addr) { return }
+    if ($addr -notmatch ':\d+$') { $addr += ':5555' }
+
+    $code = $tbCode.Text.Trim()
+    if ($code) {
+        $pa = $tbPair.Text.Trim()
+        if (-not $pa) { Log 'Pair address is missing.'; return }
+        Log "Pairing with $pa ..."
+        $r = Invoke-Adb "pair $pa $code" 20000
+        Log "  $r"
+        if ($r -notmatch 'Successfully paired') { Log 'Pairing failed - check the code and try again.'; return }
+    }
+    if (Connect-Address $addr) {
+        Save-Address $addr
+        Log "Saved $addr - Phone Hub will reconnect it by itself."
+    } else {
+        $ans = [System.Windows.Forms.MessageBox]::Show("Could not reach $addr right now.`r`n`r`nSave it anyway? Phone Hub will keep trying in the background.", 'Phone Hub', 'YesNo', 'Question')
+        if ($ans -eq 'Yes') { Save-Address $addr; Log "Saved $addr - will keep retrying." }
+    }
+    Refresh-List
+}
+
+# Switch a USB phone to network mode so the cable can be removed
+function Move-ToWifi {
+    $it = $lv.SelectedItems | Select-Object -First 1
+    if (-not $it -or -not $it.Tag -or $it.Tag.State -ne 'device') { Log 'Select a Ready USB phone in the list first.'; return }
+    $serial = $it.Name
+    if (Is-NetSerial $serial) { Log "$($it.Text) is already on the network."; return }
+
+    $ipOut = Invoke-Adb "-s $serial shell ip -f inet addr show" 8000
+    $ips = @([regex]::Matches($ipOut, 'inet (\d+\.\d+\.\d+\.\d+)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notmatch '^127\.' })
+    $ts  = $ips | Where-Object { $_ -match '^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.' } | Select-Object -First 1
+    $lan = $ips | Where-Object { $_ -match '^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)' } | Select-Object -First 1
+    $ip = $(if ($ts) { $ts } elseif ($lan) { $lan } else { $ips | Select-Object -First 1 })
+    if (-not $ip) { Log 'The phone has no network IP. Turn on WiFi (or Tailscale) on the phone.'; return }
+
+    Log "Switching $($it.Text) to network mode (port 5555)..."
+    Log ('  ' + (Invoke-Adb "-s $serial tcpip 5555" 10000))
+    Wait-Ui 3000
+    $addr = "$($ip):5555"
+    if (Connect-Address $addr) {
+        Save-Address $addr
+        if ($ts) { Log "Done! Unplug the cable. $addr is a Tailscale IP - works from anywhere in the world." }
+        else     { Log "Done! Unplug the cable. $addr works on the same WiFi. For abroad use Tailscale." }
+    } else {
+        Log 'Could not connect over the network. Is the PC on the same WiFi / Tailscale?'
+    }
+    Refresh-List
+}
+
 # ---------------------------------------------------------------- events
+$btnAddIp.Add_Click({ Show-AddDialog })
+$btnToWifi.Add_Click({ Move-ToWifi })
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$miForget = $menu.Items.Add('Forget this IP phone')
+$miForget.Add_Click({
+    foreach ($it in @($lv.SelectedItems)) {
+        if (@(Get-Saved) -contains $it.Name) {
+            Stop-Phone $it.Name
+            Forget-Address $it.Name
+            Invoke-Adb "disconnect $($it.Name)" 5000 | Out-Null
+            Log "Forgot $($it.Name)"
+        }
+    }
+    Refresh-List
+})
+$lv.ContextMenuStrip = $menu
 $btnStartAll.Add_Click({ Start-Items $lv.Items })
 $btnStopAll.Add_Click({ foreach ($s in @($script:Running.Keys)) { Stop-Phone $s }; Refresh-List })
 $btnStartSel.Add_Click({ Start-Items $lv.SelectedItems })
