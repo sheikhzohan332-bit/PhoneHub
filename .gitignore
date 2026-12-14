@@ -2,3 +2,5 @@ logs/
 scrcpy/
 *.bak
 devices.txt
+names.txt
+screenshots/
