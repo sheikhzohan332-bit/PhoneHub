@@ -5,7 +5,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
-$AppVersion = '1.2.0'
+$AppVersion = '1.3.0'
 $UpdateBase = 'https://raw.githubusercontent.com/sheikhzohan332-bit/PhoneHub/main'
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -558,10 +558,12 @@ function Install-Update([version]$latest) {
     Copy-Item $script:AppFile ($script:AppFile + '.bak') -Force
     Copy-Item $tmp $script:AppFile -Force
     Remove-Item $tmp -ErrorAction SilentlyContinue
-    try {
-        $bat = Get-Online 'Start%20Phone%20Hub.bat'
-        [System.IO.File]::WriteAllText((Join-Path $script:AppDir 'Start Phone Hub.bat'), $bat, (New-Object System.Text.ASCIIEncoding))
-    } catch { }
+    foreach ($bn in @('Start Phone Hub.bat', 'FS REMOTE.bat')) {
+        try {
+            $bat = Get-Online ($bn -replace ' ', '%20')
+            [System.IO.File]::WriteAllText((Join-Path $script:AppDir $bn), $bat, (New-Object System.Text.ASCIIEncoding))
+        } catch { }
+    }
     return $true
 }
 
@@ -574,126 +576,677 @@ if ($Test) {
     return
 }
 
-# ---------------------------------------------------------------- UI
-$form = New-Object System.Windows.Forms.Form
-$form.Text = "Phone Hub v$AppVersion - USB phones on PC"
-$form.Size = New-Object System.Drawing.Size(820, 620)
-$form.MinimumSize = New-Object System.Drawing.Size(700, 500)
-$form.StartPosition = 'CenterScreen'
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+# ---------------------------------------------------------------- UI  (FS REMOTE dark theme)
+$uiHelpers = @'
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
-$lblTool = New-Object System.Windows.Forms.Label
-$lblTool.Location = New-Object System.Drawing.Point(12, 14)
-$lblTool.Size = New-Object System.Drawing.Size(282, 22)
-$lblTool.Anchor = 'Top,Left,Right'
-$form.Controls.Add($lblTool)
+public class FsDarkColors : ProfessionalColorTable {
+    static Color C(int r, int g, int b) { return Color.FromArgb(r, g, b); }
+    public override Color ToolStripDropDownBackground { get { return C(24, 32, 43); } }
+    public override Color ImageMarginGradientBegin { get { return C(24, 32, 43); } }
+    public override Color ImageMarginGradientMiddle { get { return C(24, 32, 43); } }
+    public override Color ImageMarginGradientEnd { get { return C(24, 32, 43); } }
+    public override Color MenuBorder { get { return C(43, 57, 73); } }
+    public override Color MenuItemBorder { get { return C(31, 90, 82); } }
+    public override Color MenuItemSelected { get { return C(23, 49, 47); } }
+    public override Color MenuItemSelectedGradientBegin { get { return C(23, 49, 47); } }
+    public override Color MenuItemSelectedGradientEnd { get { return C(23, 49, 47); } }
+    public override Color SeparatorDark { get { return C(43, 57, 73); } }
+    public override Color SeparatorLight { get { return C(24, 32, 43); } }
+}
 
-$btnQr = New-Object System.Windows.Forms.Button
-$btnQr.Text = 'Pair with QR'
-$btnQr.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
-$btnQr.Location = New-Object System.Drawing.Point(304, 9)
-$btnQr.Size = New-Object System.Drawing.Size(120, 30)
-$btnQr.Anchor = 'Top,Right'
-$form.Controls.Add($btnQr)
+public static class FsWin {
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    public static void DarkTitle(IntPtr hwnd) {
+        int on = 1;
+        try { DwmSetWindowAttribute(hwnd, 20, ref on, 4); } catch { }
+    }
+}
+'@
+if (-not ('FsWin' -as [type])) { Add-Type -TypeDefinition $uiHelpers -ReferencedAssemblies System.Windows.Forms, System.Drawing -Language CSharp }
 
-$btnUpdate = New-Object System.Windows.Forms.Button
-$btnUpdate.Text = 'Check update'
-$btnUpdate.Location = New-Object System.Drawing.Point(432, 9)
-$btnUpdate.Size = New-Object System.Drawing.Size(120, 30)
-$btnUpdate.Anchor = 'Top,Right'
-$form.Controls.Add($btnUpdate)
+function C([string]$hex) { return [System.Drawing.ColorTranslator]::FromHtml($hex) }
+$Theme = @{
+    Bg = (C '#0B0F14'); Side = (C '#10161E'); Card = (C '#121821'); Card2 = (C '#18202B'); Input = (C '#0E131A')
+    Line = (C '#1E2836'); Line2 = (C '#2B3949'); Hover = (C '#223041')
+    Text = (C '#E6EDF5'); Soft = (C '#C3CEDB'); Muted = (C '#93A1B3'); Dim = (C '#6B7A8D')
+    Accent = (C '#2DD4BF'); AccentDk = (C '#04201C'); AccentBg = (C '#17312F'); AccentTx = (C '#5EEAD4'); AccentLine = (C '#1F5A52')
+    Warn = (C '#FBBF24'); WarnBg = (C '#2B1D10'); WarnLine = (C '#7A4A12'); Blue = (C '#93B4FF'); Orange = (C '#FDBA74')
+}
+$dot = ' ' + [string][char]0xB7 + ' '
+$FontUI   = New-Object System.Drawing.Font('Segoe UI', 10)
+$FontSemi = 'Segoe UI Semibold'
+$IconFont = $(if (@((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }) -contains 'Segoe Fluent Icons') { 'Segoe Fluent Icons' } else { 'Segoe MDL2 Assets' })
+$Ico = @{
+    Phone = 0xE8EA; Qr = 0xED14; Add = 0xE710; Wifi = 0xE701; Bolt = 0xE945; Settings = 0xE713; Refresh = 0xE72C
+    Screen = 0xE7F4; Mic = 0xE720; Camera = 0xE722; Upload = 0xE898; Package = 0xE7B8; Photo = 0xE91B; Link = 0xE71B
+    Keyboard = 0xE765; Power = 0xE7E8; Close = 0xE711; Play = 0xE768; Stop = 0xE71A; Download = 0xE896
+}
 
-$btnInstall = New-Object System.Windows.Forms.Button
-$btnInstall.Text = 'Install scrcpy'
-$btnInstall.Location = New-Object System.Drawing.Point(560, 9)
-$btnInstall.Size = New-Object System.Drawing.Size(120, 30)
-$btnInstall.Anchor = 'Top,Right'
-$form.Controls.Add($btnInstall)
+$script:IconCache = @{}
+function Icon([int]$code, [int]$size, [System.Drawing.Color]$color) {
+    $k = "$code|$size|$($color.ToArgb())"
+    if ($script:IconCache.ContainsKey($k)) { return $script:IconCache[$k] }
+    $bmp = New-Object System.Drawing.Bitmap(($size + 4), ($size + 4))
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+    $f = New-Object System.Drawing.Font($IconFont, $size, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+    $b = New-Object System.Drawing.SolidBrush($color)
+    $g.DrawString([string][char]$code, $f, $b, 0, 1)
+    $g.Dispose(); $f.Dispose(); $b.Dispose()
+    $script:IconCache[$k] = $bmp
+    return $bmp
+}
 
-$btnRefresh = New-Object System.Windows.Forms.Button
-$btnRefresh.Text = 'Refresh'
-$btnRefresh.Location = New-Object System.Drawing.Point(688, 9)
-$btnRefresh.Size = New-Object System.Drawing.Size(100, 30)
-$btnRefresh.Anchor = 'Top,Right'
-$form.Controls.Add($btnRefresh)
+# Rounded corners + optional 1px border for panels and labels
+$script:Radius = @{}
+function Round-Path([System.Drawing.Rectangle]$rc, [int]$r) {
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = [Math]::Max(2, $r * 2)
+    $p.AddArc($rc.X, $rc.Y, $d, $d, 180, 90)
+    $p.AddArc($rc.Right - $d, $rc.Y, $d, $d, 270, 90)
+    $p.AddArc($rc.Right - $d, $rc.Bottom - $d, $d, $d, 0, 90)
+    $p.AddArc($rc.X, $rc.Bottom - $d, $d, $d, 90, 90)
+    $p.CloseFigure()
+    return $p
+}
+function Apply-Round($ctrl) {
+    $i = $script:Radius[$ctrl]
+    if (-not $i -or $ctrl.Width -lt 4 -or $ctrl.Height -lt 4) { return }
+    $ctrl.Region = New-Object System.Drawing.Region((Round-Path (New-Object System.Drawing.Rectangle(0, 0, $ctrl.Width, $ctrl.Height)) $i.R))
+}
+function Make-Round($ctrl, [int]$r, $border) {
+    $script:Radius[$ctrl] = @{ R = $r; B = $border }
+    $ctrl.Add_Resize({ Apply-Round $this })
+    $ctrl.Add_Paint({
+        $i = $script:Radius[$this]
+        if (-not $i -or $i.B -eq $null) { return }
+        $_.Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $pth = Round-Path (New-Object System.Drawing.Rectangle(0, 0, ($this.Width - 1), ($this.Height - 1))) $i.R
+        $pen = New-Object System.Drawing.Pen($i.B, 1.5)
+        $_.Graphics.DrawPath($pen, $pth); $pen.Dispose(); $pth.Dispose()
+    })
+    Apply-Round $ctrl
+}
+function Set-Border($ctrl, $color) {
+    $i = $script:Radius[$ctrl]
+    if ($i -and $i.B -ne $color) { $i.B = $color; $ctrl.Invalidate() }
+}
 
-$lv = New-Object System.Windows.Forms.ListView
-$lv.View = 'Details'
-$lv.FullRowSelect = $true
-$lv.MultiSelect = $true
-$lv.HideSelection = $false
-$lv.Location = New-Object System.Drawing.Point(12, 48)
-$lv.Size = New-Object System.Drawing.Size(776, 240)
-$lv.Anchor = 'Top,Left,Right,Bottom'
-[void]$lv.Columns.Add('Phone', 180)
-[void]$lv.Columns.Add('Serial', 150)
-[void]$lv.Columns.Add('Status', 160)
-[void]$lv.Columns.Add('Battery', 90)
-[void]$lv.Columns.Add('Android', 60)
-[void]$lv.Columns.Add('On PC', 110)
-$lv.AllowDrop = $true
-$form.Controls.Add($lv)
+function New-Label([string]$text, [float]$size, $color, [bool]$semi) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $text
+    $l.AutoSize = $true
+    $l.ForeColor = $color
+    $l.BackColor = [System.Drawing.Color]::Transparent
+    $l.Font = New-Object System.Drawing.Font($(if ($semi) { $FontSemi } else { 'Segoe UI' }), $size)
+    return $l
+}
 
-function New-Btn($text, $x, $y, $w) {
+# kind: primary | secondary | ghost | nav | danger
+function New-UiButton([string]$text, [string]$kind, [int]$icon, [int]$w, [int]$h) {
     $b = New-Object System.Windows.Forms.Button
     $b.Text = $text
-    $b.Location = New-Object System.Drawing.Point($x, $y)
-    $b.Size = New-Object System.Drawing.Size($w, 32)
-    $b.Anchor = 'Bottom,Left'
-    $form.Controls.Add($b)
+    $b.FlatStyle = 'Flat'
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.Font = New-Object System.Drawing.Font($FontSemi, 9.5)
+    $b.FlatAppearance.BorderSize = 1
+    $b.Height = $(if ($h) { $h } else { 40 })
+    $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    switch ($kind) {
+        'primary' { $b.BackColor = $Theme.Accent; $b.ForeColor = $Theme.AccentDk; $b.FlatAppearance.BorderColor = $Theme.Accent; $b.FlatAppearance.MouseOverBackColor = $Theme.AccentTx }
+        'ghost'   { $b.BackColor = $Theme.Side; $b.ForeColor = $Theme.Soft; $b.FlatAppearance.BorderColor = $Theme.Side; $b.FlatAppearance.MouseOverBackColor = $Theme.Card2 }
+        'nav'     { $b.BackColor = $Theme.Side; $b.ForeColor = $Theme.Soft; $b.FlatAppearance.BorderColor = $Theme.Side; $b.FlatAppearance.MouseOverBackColor = $Theme.Card2; $b.Font = New-Object System.Drawing.Font('Segoe UI', 10) }
+        'danger'  { $b.BackColor = $Theme.WarnBg; $b.ForeColor = $Theme.Warn; $b.FlatAppearance.BorderColor = $Theme.WarnBg; $b.FlatAppearance.MouseOverBackColor = (C '#3A2A12') }
+        default   { $b.BackColor = $Theme.Card2; $b.ForeColor = $Theme.Text; $b.FlatAppearance.BorderColor = $Theme.Line2; $b.FlatAppearance.MouseOverBackColor = $Theme.Hover }
+    }
+    if ($icon) {
+        $b.Image = Icon $icon 16 $b.ForeColor
+        $b.ImageAlign = 'MiddleLeft'
+        $b.TextImageRelation = 'ImageBeforeText'
+    }
+    if ($kind -eq 'nav') {
+        $b.TextAlign = 'MiddleLeft'
+        $b.Padding = New-Object System.Windows.Forms.Padding(10, 0, 0, 0)
+        $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 4)
+    } else {
+        $b.Padding = New-Object System.Windows.Forms.Padding(8, 0, 10, 0)
+    }
+    if ($w) { $b.Width = $w } else { $b.AutoSize = $true; $b.AutoSizeMode = 'GrowOnly'; $b.MinimumSize = New-Object System.Drawing.Size(0, $b.Height) }
     return $b
 }
-$btnStartAll = New-Btn 'Start ALL'       12 296  95
-$btnStopAll  = New-Btn 'Stop ALL'       113 296  95
-$btnStartSel = New-Btn 'Start selected' 214 296 115
-$btnStopSel  = New-Btn 'Stop selected'  335 296 115
-$btnActions  = New-Btn 'Actions...'     456 296 100
-$btnAddIp    = New-Btn 'Add by IP...'   562 296 110
-$btnToWifi   = New-Btn 'USB -> WiFi'    678 296 110
 
-$grp = New-Object System.Windows.Forms.GroupBox
-$grp.Text = 'Options (apply to phones started after a change)'
-$grp.Location = New-Object System.Drawing.Point(12, 336)
-$grp.Size = New-Object System.Drawing.Size(776, 92)
-$grp.Anchor = 'Bottom,Left,Right'
-$form.Controls.Add($grp)
-
-function New-Chk($text, $x, $y, $checked) {
-    $c = New-Object System.Windows.Forms.CheckBox
-    $c.Text = $text
-    $c.Checked = $checked
-    $c.AutoSize = $true
-    $c.Location = New-Object System.Drawing.Point($x, $y)
-    $grp.Controls.Add($c)
-    return $c
+# Dark styling for dialogs built elsewhere in the app
+function Apply-Theme($ctl) {
+    foreach ($c in $ctl.Controls) {
+        if ($c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.NumericUpDown] -or $c -is [System.Windows.Forms.ComboBox]) {
+            $c.BackColor = $Theme.Input; $c.ForeColor = $Theme.Text
+            if ($c -is [System.Windows.Forms.TextBox]) { $c.BorderStyle = 'FixedSingle' }
+        } elseif ($c -is [System.Windows.Forms.Button]) {
+            $c.FlatStyle = 'Flat'; $c.Cursor = [System.Windows.Forms.Cursors]::Hand
+            if ($c.DialogResult -eq 'OK') { $c.BackColor = $Theme.Accent; $c.ForeColor = $Theme.AccentDk; $c.FlatAppearance.BorderColor = $Theme.Accent }
+            else { $c.BackColor = $Theme.Card2; $c.ForeColor = $Theme.Text; $c.FlatAppearance.BorderColor = $Theme.Line2 }
+        } elseif ($c -is [System.Windows.Forms.Label] -or $c -is [System.Windows.Forms.CheckBox]) {
+            $c.ForeColor = $Theme.Text
+        }
+        if ($c.Controls.Count) { Apply-Theme $c }
+    }
 }
-$chkAuto   = New-Chk 'Auto-start new phones'     14 24 $true
-$chkScreen = New-Chk 'Turn phone screen off'    214 24 $false
-$chkAwake  = New-Chk 'Keep phone awake'         414 24 $true
-$chkTop    = New-Chk 'Always on top'            594 24 $false
-$chkAudio  = New-Chk 'Phone sound on PC'         14 56 $false
-$chkTile   = New-Chk 'Tile windows side by side' 214 56 $true
+function Theme-Form($f) {
+    $f.BackColor = $Theme.Side
+    $f.ForeColor = $Theme.Text
+    Apply-Theme $f
+    $f.Add_HandleCreated({ [FsWin]::DarkTitle($this.Handle) })
+}
 
-$lblMax = New-Object System.Windows.Forms.Label
-$lblMax.Text = 'Max size (0 = full):'
-$lblMax.AutoSize = $true
-$lblMax.Location = New-Object System.Drawing.Point(414, 58)
-$grp.Controls.Add($lblMax)
-$numMax = New-Object System.Windows.Forms.NumericUpDown
-$numMax.Minimum = 0; $numMax.Maximum = 4096; $numMax.Increment = 64; $numMax.Value = 1024
-$numMax.Location = New-Object System.Drawing.Point(546, 55)
-$numMax.Size = New-Object System.Drawing.Size(80, 24)
-$grp.Controls.Add($numMax)
+# ---- only one copy may run (two copies fight over the same phones and log files)
+$script:Mutex = New-Object System.Threading.Mutex($false, 'Local\FS_REMOTE_PhoneHub')
+$gotIt = $false
+try { $gotIt = $script:Mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $gotIt = $true }
+if (-not $gotIt) {
+    [void][System.Windows.Forms.MessageBox]::Show('FS REMOTE is already open. Look for it in the taskbar.', 'FS REMOTE', 'OK', 'Information')
+    return
+}
 
+# ---- main window
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "FS REMOTE v$AppVersion"
+$wa0 = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.Size = New-Object System.Drawing.Size([Math]::Min(1320, $wa0.Width - 40), [Math]::Min(860, $wa0.Height - 30))
+$form.MinimumSize = New-Object System.Drawing.Size(1000, 640)
+$form.StartPosition = 'CenterScreen'
+$form.Font = $FontUI
+$form.BackColor = $Theme.Bg
+$form.ForeColor = $Theme.Text
+$form.AllowDrop = $true
+$form.Add_HandleCreated({ [FsWin]::DarkTitle($this.Handle) })
+
+# Hidden list: the app's data model (cards below are drawn from it)
+$lv = New-Object System.Windows.Forms.ListView
+$lv.View = 'Details'
+$script:Selected = @{}
+function Get-Selected { return @($lv.Items | Where-Object { $script:Selected[$_.Name] }) }
+
+# ---- main area (added first so it fills what the sidebar leaves)
+$main = New-Object System.Windows.Forms.Panel
+$main.Dock = 'Fill'
+$main.BackColor = $Theme.Bg
+$main.Padding = New-Object System.Windows.Forms.Padding(28, 22, 28, 18)
+$form.Controls.Add($main)
+
+# cards
+$flow = New-Object System.Windows.Forms.FlowLayoutPanel
+$flow.Dock = 'Fill'
+$flow.AutoScroll = $true
+$flow.BackColor = $Theme.Bg
+$flow.AllowDrop = $true
+$flow.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 0)
+$main.Controls.Add($flow)
+$empty = New-Label "No phones yet.`r`nPlug in a phone with USB debugging ON, or click 'Pair with QR'." 11 $Theme.Muted $false
+$empty.Margin = New-Object System.Windows.Forms.Padding(4, 24, 0, 0)
+$flow.Controls.Add($empty)
+
+# log (bottom)
+$sp = New-Object System.Windows.Forms.Panel; $sp.Dock = 'Bottom'; $sp.Height = 14; $main.Controls.Add($sp)
+$logPanel = New-Object System.Windows.Forms.Panel
+$logPanel.Dock = 'Bottom'
+$logPanel.Height = 160
+$logPanel.BackColor = $Theme.Input
+$logPanel.Padding = New-Object System.Windows.Forms.Padding(16, 10, 10, 10)
+Make-Round $logPanel 14 $Theme.Line
+$main.Controls.Add($logPanel)
 $txtLog = New-Object System.Windows.Forms.TextBox
 $txtLog.Multiline = $true
 $txtLog.ReadOnly = $true
 $txtLog.ScrollBars = 'Vertical'
-$txtLog.Location = New-Object System.Drawing.Point(12, 436)
-$txtLog.Size = New-Object System.Drawing.Size(776, 132)
-$txtLog.Anchor = 'Bottom,Left,Right'
-$txtLog.Font = New-Object System.Drawing.Font('Consolas', 9)
-$form.Controls.Add($txtLog)
+$txtLog.Dock = 'Fill'
+$txtLog.BorderStyle = 'None'
+$txtLog.BackColor = $Theme.Input
+$txtLog.ForeColor = $Theme.Soft
+$txtLog.Font = New-Object System.Drawing.Font('Consolas', 9.5)
+$logPanel.Controls.Add($txtLog)
+$logHead = New-Label 'Activity' 10.5 $Theme.Text $true
+$logHead.Dock = 'Top'
+$logHead.Padding = New-Object System.Windows.Forms.Padding(0, 0, 0, 6)
+$logPanel.Controls.Add($logHead)
+
+# bulk bar (shown when phones are selected)
+$bulk = New-Object System.Windows.Forms.FlowLayoutPanel
+$bulk.Dock = 'Top'
+$bulk.Height = 58
+$bulk.BackColor = $Theme.AccentBg
+$bulk.Padding = New-Object System.Windows.Forms.Padding(12, 9, 8, 0)
+$bulk.WrapContents = $false
+$bulk.Visible = $false
+Make-Round $bulk 12 $Theme.AccentLine
+$bulkLabel = New-Label '0 selected' 10.5 $Theme.AccentTx $true
+$bulkLabel.Margin = New-Object System.Windows.Forms.Padding(4, 9, 14, 0)
+$bulk.Controls.Add($bulkLabel)
+function Add-Bulk([string]$text, [int]$icon, [string]$kind) {
+    $b = New-UiButton $text $(if ($kind) { $kind } else { 'secondary' }) $icon 0 38
+    if (-not $kind) { $b.BackColor = (C '#0F2421'); $b.FlatAppearance.BorderColor = (C '#0F2421') }
+    $bulk.Controls.Add($b)
+    return $b
+}
+$bkApk   = Add-Bulk 'Install APK' $Ico.Package
+$bkSend  = Add-Bulk 'Send files' $Ico.Upload
+$bkShot  = Add-Bulk 'Screenshot' $Ico.Photo
+$bkLink  = Add-Bulk 'Open link' $Ico.Link
+$bkType  = Add-Bulk 'Type text' $Ico.Keyboard
+$bkMic   = Add-Bulk 'Mic' $Ico.Mic
+$bkCam   = Add-Bulk 'Camera' $Ico.Camera
+$bkBoot  = Add-Bulk 'Restart' $Ico.Power 'danger'
+$bkClear = Add-Bulk 'Clear' $Ico.Close 'ghost'
+$bkClear.BackColor = $Theme.AccentBg; $bkClear.FlatAppearance.BorderColor = $Theme.AccentBg
+$bulk.Controls.SetChildIndex($bkClear, 1)   # right after "N selected", so it never falls off the edge
+$sp = New-Object System.Windows.Forms.Panel; $sp.Dock = 'Top'; $sp.Height = 14; $main.Controls.Add($sp)
+$main.Controls.Add($bulk)
+
+# stat tiles
+$sp = New-Object System.Windows.Forms.Panel; $sp.Dock = 'Top'; $sp.Height = 16; $main.Controls.Add($sp)
+$stats = New-Object System.Windows.Forms.TableLayoutPanel
+$stats.Dock = 'Top'
+$stats.Height = 92
+$stats.ColumnCount = 4
+$stats.RowCount = 1
+[void]$stats.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+for ($k = 0; $k -lt 4; $k++) { [void]$stats.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 25))) }
+$main.Controls.Add($stats)
+function New-Stat([string]$caption, $color, [int]$col) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Dock = 'Fill'
+    $p.BackColor = $Theme.Card
+    $p.Margin = New-Object System.Windows.Forms.Padding($(if ($col -eq 0) { 0 } else { 8 }), 0, $(if ($col -eq 3) { 0 } else { 8 }), 0)
+    Make-Round $p 14 $Theme.Line
+    $c = New-Label $caption 9.5 $Theme.Muted $false; $c.Location = New-Object System.Drawing.Point(18, 14)
+    $v = New-Label '0' 20 $color $true; $v.Location = New-Object System.Drawing.Point(16, 36)
+    $p.Controls.Add($c); $p.Controls.Add($v)
+    $stats.Controls.Add($p, $col, 0)
+    return $v
+}
+$statConn  = New-Stat 'Connected' $Theme.Text 0
+$statRun   = New-Stat 'On screen' $Theme.AccentTx 1
+$statLow   = New-Stat 'Low battery' $Theme.Warn 2
+$statMedia = New-Stat 'Mic / camera on' $Theme.Text 3
+
+# header
+$sp = New-Object System.Windows.Forms.Panel; $sp.Dock = 'Top'; $sp.Height = 16; $main.Controls.Add($sp)
+$header = New-Object System.Windows.Forms.Panel
+$header.Dock = 'Top'
+$header.Height = 64
+$main.Controls.Add($header)
+$hTitle = New-Label 'Devices' 20 $Theme.Text $true
+$hTitle.Location = New-Object System.Drawing.Point(0, 0)
+$hSub = New-Label 'Looking for phones...' 10 $Theme.Muted $false
+$hSub.Location = New-Object System.Drawing.Point(3, 40)
+$header.Controls.Add($hTitle); $header.Controls.Add($hSub)
+$hButtons = New-Object System.Windows.Forms.FlowLayoutPanel
+$hButtons.Dock = 'Right'
+$hButtons.AutoSize = $true
+$hButtons.WrapContents = $false
+$hButtons.Padding = New-Object System.Windows.Forms.Padding(0, 10, 0, 0)
+$header.Controls.Add($hButtons)
+$btnStartAll = New-UiButton 'Start all' 'secondary' $Ico.Play 0 42
+$btnStopAll  = New-UiButton 'Stop all' 'secondary' $Ico.Stop 0 42
+$btnQr2      = New-UiButton 'Pair with QR' 'primary' $Ico.Qr 0 42
+$btnQr2.Margin = New-Object System.Windows.Forms.Padding(0)
+$hButtons.Controls.Add($btnStartAll); $hButtons.Controls.Add($btnStopAll); $hButtons.Controls.Add($btnQr2)
+# kept for the old wiring; work on the selected phones
+$btnStartSel = New-UiButton 'Start selected' 'secondary' 0 0 0
+$btnStopSel  = New-UiButton 'Stop selected' 'secondary' 0 0 0
+
+# ---- sidebar
+$side = New-Object System.Windows.Forms.Panel
+$side.Dock = 'Left'
+$side.Width = 236
+$side.BackColor = $Theme.Side
+$side.Padding = New-Object System.Windows.Forms.Padding(16, 20, 16, 16)
+$form.Controls.Add($side)
+
+$sideBottom = New-Object System.Windows.Forms.Panel
+$sideBottom.Dock = 'Bottom'
+$sideBottom.Height = 150
+$sideBottom.BackColor = $Theme.Card
+Make-Round $sideBottom 12 $Theme.Line
+$side.Controls.Add($sideBottom)
+$lblVer = New-Label "FS REMOTE v$AppVersion" 9.5 $Theme.Text $true
+$lblVer.Location = New-Object System.Drawing.Point(14, 12)
+$lblTool = New-Label '' 9 $Theme.Muted $false
+$lblTool.AutoSize = $false
+$lblTool.Location = New-Object System.Drawing.Point(14, 34)
+$lblTool.Size = New-Object System.Drawing.Size(176, 20)
+$btnUpdate = New-UiButton 'Check for update' 'secondary' $Ico.Download 176 36
+$btnUpdate.Location = New-Object System.Drawing.Point(14, 60)
+$btnInstall = New-UiButton 'Install scrcpy' 'primary' $Ico.Download 176 36
+$btnInstall.Location = New-Object System.Drawing.Point(14, 102)
+$sideBottom.Controls.AddRange(@($lblVer, $lblTool, $btnUpdate, $btnInstall))
+
+$nav = New-Object System.Windows.Forms.FlowLayoutPanel
+$nav.Dock = 'Fill'
+$nav.FlowDirection = 'TopDown'
+$nav.WrapContents = $false
+$nav.BackColor = $Theme.Side
+$side.Controls.Add($nav)
+$nav.BringToFront()   # Fill must be laid out last
+
+$logo = New-Object System.Windows.Forms.Panel
+$logo.Size = New-Object System.Drawing.Size(204, 52)
+$logo.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 22)
+$mark = New-Label 'FS' 12 $Theme.AccentDk $true
+$mark.AutoSize = $false
+$mark.Size = New-Object System.Drawing.Size(42, 42)
+$mark.TextAlign = 'MiddleCenter'
+$mark.BackColor = $Theme.Accent
+$mark.Location = New-Object System.Drawing.Point(2, 4)
+Make-Round $mark 10 $null
+$brand = New-Label 'FS REMOTE' 13 $Theme.Text $true
+$brand.Location = New-Object System.Drawing.Point(52, 3)
+$tag = New-Label 'Phone control center' 8.5 $Theme.Muted $false
+$tag.Location = New-Object System.Drawing.Point(54, 28)
+$logo.Controls.AddRange(@($mark, $brand, $tag))
+$nav.Controls.Add($logo)
+
+function Add-Nav([string]$text, [int]$icon) {
+    $b = New-UiButton $text 'nav' $icon 204 44
+    $nav.Controls.Add($b)
+    return $b
+}
+$navDevices = Add-Nav '  Devices' $Ico.Phone
+$navDevices.BackColor = $Theme.AccentBg; $navDevices.ForeColor = $Theme.AccentTx; $navDevices.FlatAppearance.BorderColor = $Theme.AccentBg
+$navDevices.Image = Icon $Ico.Phone 16 $Theme.AccentTx
+$btnQr      = Add-Nav '  Pair with QR' $Ico.Qr
+$btnAddIp   = Add-Nav '  Add by IP' $Ico.Add
+$btnToWifi  = Add-Nav '  USB to WiFi' $Ico.Wifi
+$btnActions = Add-Nav '  More actions' $Ico.Bolt
+$btnSettings = Add-Nav '  Settings' $Ico.Settings
+$btnRefresh = Add-Nav '  Refresh' $Ico.Refresh
+
+# ---- settings window (the options live here)
+$settingsForm = New-Object System.Windows.Forms.Form
+$settingsForm.Text = 'FS REMOTE settings'
+$settingsForm.ClientSize = New-Object System.Drawing.Size(440, 380)
+$settingsForm.StartPosition = 'CenterParent'
+$settingsForm.FormBorderStyle = 'FixedDialog'
+$settingsForm.MaximizeBox = $false; $settingsForm.MinimizeBox = $false
+$settingsForm.Font = $FontUI
+$sTitle = New-Label 'Settings' 15 $Theme.Text $true; $sTitle.Location = New-Object System.Drawing.Point(22, 16)
+$sHint = New-Label 'Changes apply to phones you start after this.' 9.5 $Theme.Muted $false; $sHint.Location = New-Object System.Drawing.Point(24, 50)
+$settingsForm.Controls.AddRange(@($sTitle, $sHint))
+function New-Chk([string]$text, [int]$y, [bool]$checked) {
+    $c = New-Object System.Windows.Forms.CheckBox
+    $c.Text = $text
+    $c.Checked = $checked
+    $c.AutoSize = $true
+    $c.Location = New-Object System.Drawing.Point(24, $y)
+    $c.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+    $settingsForm.Controls.Add($c)
+    return $c
+}
+$chkAuto   = New-Chk 'Open new phones automatically' 86 $true
+$chkScreen = New-Chk 'Turn the phone screen off while mirroring' 118 $false
+$chkAwake  = New-Chk 'Keep phones awake' 150 $true
+$chkTop    = New-Chk 'Phone windows always on top' 182 $false
+$chkAudio  = New-Chk 'Play phone sound on this PC' 214 $false
+$chkTile   = New-Chk 'Place phone windows side by side' 246 $true
+$lblMax = New-Label 'Picture size (0 = full quality)' 10.5 $Theme.Text $false
+$lblMax.Location = New-Object System.Drawing.Point(24, 286)
+$numMax = New-Object System.Windows.Forms.NumericUpDown
+$numMax.Minimum = 0; $numMax.Maximum = 4096; $numMax.Increment = 64; $numMax.Value = 1024
+$numMax.Location = New-Object System.Drawing.Point(250, 283)
+$numMax.Size = New-Object System.Drawing.Size(90, 26)
+$sOk = New-Object System.Windows.Forms.Button
+$sOk.Text = 'Done'; $sOk.DialogResult = 'OK'
+$sOk.Location = New-Object System.Drawing.Point(318, 330); $sOk.Size = New-Object System.Drawing.Size(100, 36)
+$settingsForm.AcceptButton = $sOk
+$settingsForm.Controls.AddRange(@($lblMax, $numMax, $sOk))
+Theme-Form $settingsForm
+$sHint.ForeColor = $Theme.Muted
+
+# ---- phone cards
+$script:Cards = @{}
+$script:ForceTargets = $null
+
+function Card-Of($ctrl) {
+    $c = $ctrl
+    while ($c -and -not ($c.Tag -is [string] -and $script:Cards.ContainsKey($c.Tag))) { $c = $c.Parent }
+    return $c
+}
+function With-Phone([string]$serial, [scriptblock]$sb) {
+    $it = Find-Item $serial
+    if (-not $it) { return }
+    $script:ForceTargets = @($it)
+    try { & $sb } finally { $script:ForceTargets = $null }
+}
+
+function New-CardButton([string]$text, [int]$icon, [int]$x) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $text
+    $b.Tag = $icon
+    $b.FlatStyle = 'Flat'
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    $b.Size = New-Object System.Drawing.Size(70, 58)
+    $b.Location = New-Object System.Drawing.Point($x, 140)
+    $b.TextImageRelation = 'ImageAboveText'
+    $b.FlatAppearance.BorderSize = 1
+    $b.Padding = New-Object System.Windows.Forms.Padding(0, 4, 0, 2)
+    return $b
+}
+function Style-CardButton($b, [bool]$on, [bool]$off) {
+    if ($off)    { $bg = $Theme.Card;     $fg = (C '#4B5766'); $bd = $Theme.Line }
+    elseif ($on) { $bg = $Theme.AccentBg; $fg = $Theme.AccentTx;   $bd = $Theme.AccentLine }
+    else         { $bg = $Theme.Card2;    $fg = $Theme.Soft;       $bd = $Theme.Line2 }
+    if ($b.BackColor -ne $bg) { $b.BackColor = $bg; $b.FlatAppearance.MouseOverBackColor = $(if ($on) { $Theme.AccentLine } else { $Theme.Hover }) }
+    if ($b.ForeColor -ne $fg) { $b.ForeColor = $fg; $b.Image = Icon ([int]$b.Tag) 20 $fg }
+    $b.FlatAppearance.BorderColor = $bd
+    $b.Enabled = -not $off
+}
+
+function New-Card([string]$serial) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Size = New-Object System.Drawing.Size(336, 214)
+    $p.Margin = New-Object System.Windows.Forms.Padding(0, 0, 16, 16)
+    $p.BackColor = $Theme.Card
+    $p.Tag = $serial
+    $p.AllowDrop = $true
+    $p.Cursor = [System.Windows.Forms.Cursors]::Hand
+    Make-Round $p 16 $Theme.Line
+
+    $chk = New-Object System.Windows.Forms.CheckBox
+    $chk.Location = New-Object System.Drawing.Point(18, 20)
+    $chk.Size = New-Object System.Drawing.Size(18, 18)
+    $chk.BackColor = $Theme.Card
+    $chk.Add_CheckedChanged({
+        $card = Card-Of $this
+        if ($this.Checked) { $script:Selected[$card.Tag] = $true } else { $script:Selected.Remove($card.Tag) }
+        Update-Selection
+    })
+
+    $name = New-Label '' 12 $Theme.Text $true
+    $name.AutoSize = $false; $name.AutoEllipsis = $true
+    $name.Location = New-Object System.Drawing.Point(44, 13); $name.Size = New-Object System.Drawing.Size(186, 26)
+    $sub = New-Label '' 8.5 $Theme.Muted $false
+    $sub.Font = New-Object System.Drawing.Font('Consolas', 8.5)
+    $sub.AutoSize = $false; $sub.AutoEllipsis = $true
+    $sub.Location = New-Object System.Drawing.Point(45, 40); $sub.Size = New-Object System.Drawing.Size(272, 18)
+
+    $chip = New-Label '' 8.5 $Theme.Blue $true
+    $chip.AutoSize = $false
+    $chip.TextAlign = 'MiddleCenter'
+    $chip.BackColor = $Theme.Card2
+    $chip.Location = New-Object System.Drawing.Point(232, 14); $chip.Size = New-Object System.Drawing.Size(88, 24)
+    Make-Round $chip 12 $null
+
+    $barBg = New-Object System.Windows.Forms.Panel
+    $barBg.BackColor = $Theme.Line
+    $barBg.Location = New-Object System.Drawing.Point(18, 78); $barBg.Size = New-Object System.Drawing.Size(240, 8)
+    Make-Round $barBg 4 $null
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.BackColor = $Theme.Accent
+    $bar.Location = New-Object System.Drawing.Point(0, 0); $bar.Size = New-Object System.Drawing.Size(0, 8)
+    $barBg.Controls.Add($bar)
+    $batt = New-Label '' 10 $Theme.Text $true
+    $batt.AutoSize = $false; $batt.TextAlign = 'MiddleRight'
+    $batt.Location = New-Object System.Drawing.Point(258, 70); $batt.Size = New-Object System.Drawing.Size(62, 22)
+
+    $status = New-Label '' 8.5 $Theme.AccentTx $true
+    $status.AutoSize = $false; $status.TextAlign = 'MiddleCenter'
+    $status.Location = New-Object System.Drawing.Point(18, 102); $status.Size = New-Object System.Drawing.Size(116, 24)
+    Make-Round $status 12 $null
+    $meta = New-Label '' 9 $Theme.Muted $false
+    $meta.Location = New-Object System.Drawing.Point(142, 105)
+
+    $bScr = New-CardButton 'Screen' $Ico.Screen 18
+    $bMic = New-CardButton 'Mic' $Ico.Mic 96
+    $bCam = New-CardButton 'Camera' $Ico.Camera 174
+    $bFil = New-CardButton 'Files' $Ico.Upload 252
+
+    $bScr.Add_Click({
+        $s = (Card-Of $this).Tag; $it = Find-Item $s
+        if ($script:Running.ContainsKey($s)) { Stop-Items @($it) } else { Start-Items @($it) }
+    })
+    $bMic.Add_Click({ $s = (Card-Of $this).Tag; With-Phone $s { Toggle-Mic } })
+    $bCam.Add_Click({
+        $s = (Card-Of $this).Tag
+        if ($script:Extra.ContainsKey("$s|cam")) { Stop-Extra "$s|cam" } else { Start-Extra (Find-Item $s) 'front' }
+        Refresh-List
+    })
+    $bFil.Add_Click({
+        $s = (Card-Of $this).Tag
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Multiselect = $true
+        $dlg.Title = 'Send files to this phone (Download folder; APKs install)'
+        if ($dlg.ShowDialog($form) -eq 'OK') { $files = $dlg.FileNames; With-Phone $s { Handle-Files $files } }
+    })
+
+    $p.Controls.AddRange(@($chk, $name, $sub, $chip, $barBg, $batt, $status, $meta, $bScr, $bMic, $bCam, $bFil))
+
+    # click = select, double-click = screen on/off, right-click = menu, drop = send to this phone
+    $p.Add_Click({ $c = $script:Cards[$this.Tag]; $c.Check.Checked = -not $c.Check.Checked })
+    $p.Add_DoubleClick({
+        $s = $this.Tag; $it = Find-Item $s
+        if ($script:Running.ContainsKey($s)) { Stop-Items @($it) } else { Start-Items @($it) }
+    })
+    foreach ($c in @($p, $name, $sub, $chip, $status, $meta, $batt)) { $c.ContextMenuStrip = $menu }
+    $p.Add_DragEnter({ if ($_.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $_.Effect = 'Copy' } })
+    $p.Add_DragDrop({
+        $files = @($_.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))
+        $s = $this.Tag
+        if ($files.Count) { With-Phone $s { Handle-Files $files } }
+    })
+
+    return @{ Panel = $p; Check = $chk; Name = $name; Sub = $sub; Chip = $chip; Bar = $bar; Batt = $batt; Status = $status; Meta = $meta; Screen = $bScr; Mic = $bMic; Cam = $bCam; Files = $bFil }
+}
+
+function Update-Selection {
+    $n = @(Get-Selected).Count
+    $bulk.Visible = ($n -gt 0)
+    $bulkLabel.Text = "$n selected"
+    foreach ($s in $script:Cards.Keys) {
+        $c = $script:Cards[$s]
+        $inf = $script:Info[$s]
+        $col = $(if ($script:Selected[$s]) { $Theme.Accent } elseif ($inf -and $inf.Warned) { $Theme.WarnLine } else { $Theme.Line })
+        Set-Border $c.Panel $col
+    }
+}
+
+function Update-Cards {
+    $flow.SuspendLayout()
+    $present = @{}
+    foreach ($it in $lv.Items) {
+        $s = $it.Name
+        $present[$s] = $true
+        $c = $script:Cards[$s]
+        if (-not $c) { $c = New-Card $s; $script:Cards[$s] = $c; $flow.Controls.Add($c.Panel) }
+        $d = $it.Tag
+        $state = $(if ($d) { $d.State } else { 'saved' })
+        $ready = ($state -eq 'device')
+        $inf = $script:Info[$s]
+
+        if ($c.Name.Text -ne $it.Text) { $c.Name.Text = $it.Text }
+        $model = $(if ($d -and $d.Name -and $d.Name -ne $s) { $d.Name + $dot } else { '' })
+        $c.Sub.Text = $model + $s
+
+        if (-not (Is-NetSerial $s))           { $c.Chip.Text = 'USB';       $c.Chip.ForeColor = $Theme.AccentTx }
+        elseif ($s -match '_adb-tls-connect') { $c.Chip.Text = 'WiFi - QR'; $c.Chip.ForeColor = $Theme.Blue }
+        elseif ($s -match '^100\.')           { $c.Chip.Text = 'Internet';  $c.Chip.ForeColor = $Theme.Orange }
+        else                                  { $c.Chip.Text = 'WiFi';      $c.Chip.ForeColor = $Theme.Blue }
+
+        if ($ready -and $inf -and $inf.Level -ne $null) {
+            $low = ($inf.Level -le 15 -and -not $inf.Charging)
+            $c.Bar.Width = [int](240 * [Math]::Min(100, $inf.Level) / 100)
+            $c.Bar.BackColor = $(if ($low) { $Theme.Warn } else { $Theme.Accent })
+            $c.Batt.Text = "$($inf.Level)%"
+            $c.Batt.ForeColor = $(if ($low) { $Theme.Warn } else { $Theme.Text })
+            $c.Meta.Text = "Android $($inf.Android)" + $(if ($inf.Charging) { $dot + 'charging' } else { '' })
+        } else {
+            $c.Bar.Width = 0; $c.Batt.Text = '-'; $c.Batt.ForeColor = $Theme.Dim
+            $c.Meta.Text = $(if ($inf -and $inf.Android) { "Android $($inf.Android)" } else { '' })
+        }
+
+        $onScreen = $script:Running.ContainsKey($s)
+        if ($onScreen)                      { $c.Status.Text = 'On screen';    $c.Status.BackColor = $Theme.AccentBg; $c.Status.ForeColor = $Theme.AccentTx }
+        elseif ($ready)                     { $c.Status.Text = 'Ready';        $c.Status.BackColor = (C '#1B2433'); $c.Status.ForeColor = $Theme.Soft }
+        elseif ($state -eq 'unauthorized')  { $c.Status.Text = 'Tap Allow';    $c.Status.BackColor = $Theme.WarnBg; $c.Status.ForeColor = $Theme.Warn }
+        else                                { $c.Status.Text = 'Reconnecting'; $c.Status.BackColor = $Theme.Line; $c.Status.ForeColor = $Theme.Muted }
+
+        Style-CardButton $c.Screen $onScreen (-not $ready)
+        Style-CardButton $c.Mic $script:Extra.ContainsKey("$s|mic") (-not $ready)
+        Style-CardButton $c.Cam $script:Extra.ContainsKey("$s|cam") (-not $ready)
+        Style-CardButton $c.Files $false (-not $ready)
+
+        $want = [bool]$script:Selected[$s]
+        if ($c.Check.Checked -ne $want) { $c.Check.Checked = $want }
+    }
+    foreach ($s in @($script:Cards.Keys)) {
+        if (-not $present[$s]) {
+            $flow.Controls.Remove($script:Cards[$s].Panel)
+            $script:Cards[$s].Panel.Dispose()
+            $script:Cards.Remove($s)
+            $script:Selected.Remove($s)
+        }
+    }
+    $empty.Visible = ($lv.Items.Count -eq 0)
+    $flow.ResumeLayout()
+
+    # header + stat tiles
+    $total = $lv.Items.Count
+    $conn = @($lv.Items | Where-Object { $_.Tag -and $_.Tag.State -eq 'device' }).Count
+    $low = @($script:Info.Values | Where-Object { $_.Warned }).Count
+    $statConn.Text = "$conn / $total"
+    $statRun.Text = "$($script:Running.Count)"
+    $statLow.Text = "$low"
+    $statMedia.Text = "$($script:Extra.Count)"
+    $hSub.Text = "$total phone(s)" + $dot + "$($script:Running.Count) on screen" + $dot + 'drop files on a phone card to send them'
+    Update-Selection
+}
+
+# bulk bar wiring
+$bkApk.Add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Filter = 'Android apps (*.apk)|*.apk'; $dlg.Multiselect = $true
+    if ($dlg.ShowDialog($form) -eq 'OK') { Install-Apks $dlg.FileNames }
+})
+$bkSend.Add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Multiselect = $true; $dlg.Title = 'Files to send (Download folder; APKs install)'
+    if ($dlg.ShowDialog($form) -eq 'OK') { Handle-Files $dlg.FileNames }
+})
+$bkShot.Add_Click({ Take-Screenshots })
+$bkLink.Add_Click({ Open-Link })
+$bkType.Add_Click({ Send-Text })
+$bkMic.Add_Click({ Toggle-Mic })
+$bkCam.Add_Click({ Open-Camera 'front' })
+$bkBoot.Add_Click({ Restart-Phones })
+$bkClear.Add_Click({ $script:Selected = @{}; Update-Cards })
+$btnQr2.Add_Click({ Show-QrDialog })
+$btnSettings.Add_Click({ [void]$settingsForm.ShowDialog($form) })
+$flow.Add_DragEnter({ if ($_.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $_.Effect = 'Copy' } })
+$flow.Add_DragDrop({ $files = @($_.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop)); if ($files.Count) { Handle-Files $files } })
 
 # ---------------------------------------------------------------- logic
 function Log([string]$msg) {
@@ -702,13 +1255,15 @@ function Log([string]$msg) {
 
 function Update-ToolStatus {
     if ($script:Scrcpy) {
-        $lblTool.Text = "scrcpy ready: $($script:Scrcpy)"
-        $lblTool.ForeColor = [System.Drawing.Color]::DarkGreen
-        $btnInstall.Enabled = $false
+        $lblTool.Text = 'Engine ready (scrcpy)'
+        $lblTool.ForeColor = $Theme.AccentTx
+        $btnInstall.Visible = $false
+        $sideBottom.Height = 110
     } else {
-        $lblTool.Text = "scrcpy NOT installed - click 'Install scrcpy' (one time)"
-        $lblTool.ForeColor = [System.Drawing.Color]::Firebrick
-        $btnInstall.Enabled = $true
+        $lblTool.Text = 'scrcpy not installed'
+        $lblTool.ForeColor = $Theme.Warn
+        $btnInstall.Visible = $true
+        $sideBottom.Height = 150
     }
 }
 
@@ -774,7 +1329,25 @@ function Launch-Scrcpy($opts, [string]$logFile) {
 }
 
 # ---- phone mic and phone camera (extra scrcpy sessions next to the screen window)
-$script:Extra = @{}   # "serial|mic" or "serial|cam" -> @{ Proc; Name; Log; Label }
+$script:Extra = @{}   # "serial|mic" or "serial|cam" -> @{ Proc; Name; Log; Label; Facing }
+
+# Camera sensors are mounted sideways, so the picture needs turning. Saved per phone + camera.
+$script:CamRotFile = Join-Path $script:AppDir 'camera-rotation.txt'
+$script:CamRot = @{}
+if (Test-Path $script:CamRotFile) {
+    foreach ($l in Get-Content $script:CamRotFile) { $p = $l -split "`t"; if ($p.Count -eq 2) { $script:CamRot[$p[0]] = [int]$p[1] } }
+}
+function Get-CamRot([string]$serial, [string]$facing) {
+    $hw = $(if ($script:Info[$serial] -and $script:Info[$serial].Hw) { $script:Info[$serial].Hw } else { $serial })
+    $k = "$hw|$facing"
+    if ($script:CamRot.ContainsKey($k)) { return $script:CamRot[$k] }
+    return $(if ($facing -eq 'front') { 270 } else { 90 })
+}
+function Set-CamRot([string]$serial, [string]$facing, [int]$deg) {
+    $hw = $(if ($script:Info[$serial] -and $script:Info[$serial].Hw) { $script:Info[$serial].Hw } else { $serial })
+    $script:CamRot["$hw|$facing"] = $deg
+    Set-Content -Path $script:CamRotFile -Value @($script:CamRot.Keys | ForEach-Object { "$_`t$($script:CamRot[$_])" })
+}
 
 function Start-Extra($it, [string]$kind) {   # kind: mic | back | front
     if (-not $script:Scrcpy) { Log "scrcpy not found. Click 'Install scrcpy' first."; return }
@@ -799,13 +1372,14 @@ function Start-Extra($it, [string]$kind) {   # kind: mic | back | front
     } else {
         $label = "Camera ($kind)"
         $opts.Add('--video-source=camera'); $opts.Add("--camera-facing=$kind"); $opts.Add('--no-audio')
+        $opts.Add("--capture-orientation=$(Get-CamRot $serial $kind)")
         $opts.Add("--window-title=$safeName - Camera ($kind)")
         if (Is-NetSerial $serial) { $opts.Add('--max-size=800'); $opts.Add('--video-bit-rate=2M') } else { $opts.Add('--max-size=1280') }
     }
     $logFile = Join-Path $script:LogDir (($serial -replace '[^A-Za-z0-9._-]', '_') + "_$kind.log")
     try {
         $p = Launch-Scrcpy $opts $logFile
-        $script:Extra[$key] = @{ Proc = $p; Name = $name; Log = $logFile; Label = $label }
+        $script:Extra[$key] = @{ Proc = $p; Name = $name; Log = $logFile; Label = $label; Facing = $kind }
         Log "Started $($label): $name"
     } catch { Log "Could not start $label : $($_.Exception.Message)" }
 }
@@ -943,7 +1517,7 @@ function Refresh-List {
             else { $it.ForeColor = [System.Drawing.Color]::Black }
         }
         $lv.EndUpdate()
-        $form.Text = "Phone Hub v$AppVersion - $($devs.Count) phone(s) connected, $($script:Running.Count) running"
+        Update-Cards
     } finally {
         $script:Busy = $false
     }
@@ -995,6 +1569,7 @@ function Show-AddDialog {
     $cancel.Text = 'Cancel'; $cancel.Location = New-Object System.Drawing.Point(342, 200); $cancel.Size = New-Object System.Drawing.Size(92, 32)
     $cancel.DialogResult = 'Cancel'; $d.Controls.Add($cancel); $d.CancelButton = $cancel
 
+    Theme-Form $d
     if ($d.ShowDialog($form) -ne 'OK') { return }
     $addr = $tbAddr.Text.Trim()
     if (-not $addr) { return }
@@ -1093,7 +1668,7 @@ function Show-QrDialog {
                             $script:QrStatus.Text = 'Paired! Connecting...'
                         } else {
                             $script:QrStatus.Text = 'Pairing failed. Close this window and try again.'
-                            $script:QrStatus.ForeColor = [System.Drawing.Color]::Firebrick
+                            $script:QrStatus.ForeColor = $Theme.Warn
                             $script:QrSt.Phase = 'done'
                         }
                         break
@@ -1104,7 +1679,7 @@ function Show-QrDialog {
                 if ($new.Count) {
                     $script:QrSt.Phase = 'done'
                     $script:QrStatus.Text = "Connected: $($new[0].Name). You can close this window."
-                    $script:QrStatus.ForeColor = [System.Drawing.Color]::DarkGreen
+                    $script:QrStatus.ForeColor = $Theme.AccentTx
                     Log "QR: connected $($new[0].Name) ($($new[0].Serial))"
                     Refresh-List
                     return
@@ -1124,13 +1699,16 @@ function Show-QrDialog {
                 if ($left -le 0) {
                     $script:QrSt.Phase = 'done'
                     $script:QrStatus.Text = 'Paired, but could not connect. Turn Wireless debugging OFF and ON on the phone.'
-                    $script:QrStatus.ForeColor = [System.Drawing.Color]::Firebrick
+                    $script:QrStatus.ForeColor = $Theme.Warn
                 }
             }
         } finally { $script:QrSt.Busy = $false }
     })
     $d.Add_Shown({ $t.Start() })
     $d.Add_FormClosed({ $t.Stop(); $t.Dispose() })
+    Theme-Form $d
+    $pic.BackColor = [System.Drawing.Color]::White
+    $script:QrStatus.ForeColor = $Theme.AccentTx
     [void]$d.ShowDialog($form)
     $t.Stop()
     Refresh-List
@@ -1138,7 +1716,7 @@ function Show-QrDialog {
 
 # Switch a USB phone to network mode so the cable can be removed
 function Move-ToWifi {
-    $it = $lv.SelectedItems | Select-Object -First 1
+    $it = (Get-Selected) | Select-Object -First 1
     if (-not $it -or -not $it.Tag -or $it.Tag.State -ne 'device') { Log 'Select a Ready USB phone in the list first.'; return }
     $serial = $it.Name
     if (Is-NetSerial $serial) { Log "$($it.Text) is already on the network."; return }
@@ -1174,12 +1752,13 @@ function Ask([string]$prompt, [string]$title, [string]$default = '') {
 
 # Selected ready phones, or ALL ready phones when nothing is selected
 function Get-Targets {
-    $sel = @($lv.SelectedItems | Where-Object { $_.Tag -and $_.Tag.State -eq 'device' })
+    if ($script:ForceTargets) { return @($script:ForceTargets | Where-Object { $_ -and $_.Tag -and $_.Tag.State -eq 'device' }) }
+    $sel = @((Get-Selected) | Where-Object { $_.Tag -and $_.Tag.State -eq 'device' })
     if ($sel.Count -eq 0) { $sel = @($lv.Items | Where-Object { $_.Tag -and $_.Tag.State -eq 'device' }) }
     if ($sel.Count -eq 0) { Log 'No ready phones.' }
     return $sel
 }
-function Target-Text($t) { if ($lv.SelectedItems.Count) { "$($t.Count) selected phone(s)" } else { "ALL $($t.Count) phone(s)" } }
+function Target-Text($t) { if ($script:ForceTargets -and $t.Count -eq 1) { return $t[0].Text }; if (@(Get-Selected).Count) { "$($t.Count) selected phone(s)" } else { "ALL $($t.Count) phone(s)" } }
 
 function Install-Apks($files) {
     $t = @(Get-Targets); if (-not $t.Count) { return }
@@ -1221,6 +1800,23 @@ function Open-Camera([string]$facing) {
     foreach ($it in $t) { Start-Extra $it $facing }
     Refresh-List
 }
+# Turns the open camera by 90 degrees and remembers it for next time
+function Rotate-Camera {
+    $t = @(Get-Targets); if (-not $t.Count) { return }
+    $any = $false
+    foreach ($it in $t) {
+        $cam = $script:Extra["$($it.Name)|cam"]
+        if (-not $cam) { continue }
+        $any = $true
+        $deg = ((Get-CamRot $it.Name $cam.Facing) + 90) % 360
+        Set-CamRot $it.Name $cam.Facing $deg
+        Log "$($it.Text): camera ($($cam.Facing)) rotation -> $deg degrees"
+        Start-Extra $it $cam.Facing
+    }
+    if (-not $any) { Log 'Open a phone camera first, then use Rotate camera.' }
+    Refresh-List
+}
+
 function Stop-Media {
     $t = @(Get-Targets)
     foreach ($it in $t) { Stop-Extra "$($it.Name)|mic"; Stop-Extra "$($it.Name)|cam" }
@@ -1272,7 +1868,7 @@ function Restart-Phones {
 }
 
 function Rename-Phone {
-    $it = $lv.SelectedItems | Select-Object -First 1
+    $it = (Get-Selected) | Select-Object -First 1
     if (-not $it) { Log 'Select a phone first.'; return }
     $model = $(if ($it.Tag) { $it.Tag.Name } else { $it.Name })
     $new = Ask "New name for this phone ($($it.Name)).`r`nLeave empty to use the original name." 'Rename phone' $it.Text
@@ -1285,6 +1881,8 @@ function Rename-Phone {
 }
 
 $actMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$actMenu.Renderer = New-Object System.Windows.Forms.ToolStripProfessionalRenderer((New-Object FsDarkColors))
+$actMenu.ForeColor = $Theme.Text
 $actMenu.Items.Add('Install APK...').Add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Filter = 'Android apps (*.apk)|*.apk'
@@ -1302,6 +1900,7 @@ $actMenu.Items.Add('Send files to phone...').Add_Click({
 $actMenu.Items.Add('Phone mic -> PC  (on / off)').Add_Click({ Toggle-Mic })
 $actMenu.Items.Add('Phone camera - back').Add_Click({ Open-Camera 'back' })
 $actMenu.Items.Add('Phone camera - front').Add_Click({ Open-Camera 'front' })
+$actMenu.Items.Add('Rotate camera 90 degrees').Add_Click({ Rotate-Camera })
 $actMenu.Items.Add('Stop mic + camera').Add_Click({ Stop-Media })
 [void]$actMenu.Items.Add('-')
 $actMenu.Items.Add('Take screenshot').Add_Click({ Take-Screenshots })
@@ -1330,10 +1929,22 @@ $btnQr.Add_Click({ Show-QrDialog })
 $btnToWifi.Add_Click({ Move-ToWifi })
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
+$menu.Renderer = New-Object System.Windows.Forms.ToolStripProfessionalRenderer((New-Object FsDarkColors))
+$menu.ForeColor = $Theme.Text
+# right-click a card: act on it (keep the selection if it is part of it)
+$menu.Add_Opening({
+    $card = Card-Of $menu.SourceControl
+    if ($card -and -not $script:Selected[$card.Tag]) { $script:Selected = @{ $card.Tag = $true }; Update-Cards }
+})
+$menu.Items.Add('Camera - back').Add_Click({ Open-Camera 'back' })
+$menu.Items.Add('Rotate camera 90 degrees').Add_Click({ Rotate-Camera })
+$menu.Items.Add('Wake up screen').Add_Click({ Send-Shell 'input keyevent 224' 'Wake up' })
+$menu.Items.Add('Restart phone...').Add_Click({ Restart-Phones })
+[void]$menu.Items.Add('-')
 $menu.Items.Add('Rename phone...').Add_Click({ Rename-Phone })
 $miForget = $menu.Items.Add('Forget this IP phone')
 $miForget.Add_Click({
-    foreach ($it in @($lv.SelectedItems)) {
+    foreach ($it in @((Get-Selected))) {
         if (@(Get-Saved) -contains $it.Name) {
             Stop-Phone $it.Name
             Forget-Address $it.Name
@@ -1346,11 +1957,11 @@ $miForget.Add_Click({
 $lv.ContextMenuStrip = $menu
 $btnStartAll.Add_Click({ Start-Items $lv.Items })
 $btnStopAll.Add_Click({ foreach ($s in @($script:Running.Keys)) { Stop-Phone $s }; Stop-AllExtra; Refresh-List })
-$btnStartSel.Add_Click({ Start-Items $lv.SelectedItems })
-$btnStopSel.Add_Click({ Stop-Items $lv.SelectedItems })
+$btnStartSel.Add_Click({ Start-Items (Get-Selected) })
+$btnStopSel.Add_Click({ Stop-Items (Get-Selected) })
 $btnRefresh.Add_Click({ Find-Tools; Update-ToolStatus; Refresh-List })
 $lv.Add_DoubleClick({
-    $it = $lv.SelectedItems | Select-Object -First 1
+    $it = (Get-Selected) | Select-Object -First 1
     if (-not $it) { return }
     if ($script:Running.ContainsKey($it.Name)) { Stop-Items $it } else { Start-Items $it }
 })
@@ -1370,6 +1981,8 @@ function Check-Update([bool]$quiet) {
         Install-Update $latest | Out-Null
         Log "Updated to $latest - restarting..."
         foreach ($s in @($script:Running.Keys)) { Stop-Phone $s }
+        Stop-AllExtra
+        try { $script:Mutex.ReleaseMutex() } catch { }
         Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$($script:AppFile)`""
         $script:Restarting = $true
         $form.Close()

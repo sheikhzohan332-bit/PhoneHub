@@ -1,10 +1,10 @@
-# Phone Hub
+# FS REMOTE
 
-Run many Android phones on a Windows PC over USB, each in its own window (powered by [scrcpy](https://github.com/Genymobile/scrcpy)).
+Run many Android phones on a Windows PC over USB, WiFi or the internet, each in its own window (powered by [scrcpy](https://github.com/Genymobile/scrcpy)). Dark dashboard with a card per phone: battery, Android version, connection, and one-click Screen / Mic / Camera / Files.
 
 ## Install on a PC
 1. Download: https://github.com/sheikhzohan332-bit/PhoneHub/archive/refs/heads/main.zip and unzip it.
-2. Double-click **Start Phone Hub.bat**.
+2. Double-click **FS REMOTE.bat**.
 3. First time only: click **Install scrcpy**.
 4. On each phone: Developer options -> USB debugging ON, plug in, tap **Allow**.
 
@@ -16,7 +16,12 @@ Run many Android phones on a Windows PC over USB, each in its own window (powere
 - Saved IP phones reconnect automatically. Right-click a phone -> **Forget this IP phone** to remove it.
 - After a phone restarts, plug it in once more and click **USB -> WiFi** again.
 
-## Actions menu
+## Phone cards
+- Click a card to select it (the action bar appears), double-click to open or close its screen, right-click for more.
+- Drop files on a card to send them to that phone only.
+- **Settings** in the sidebar holds the mirroring options (auto-open, screen off, stay awake, picture size...).
+
+## Actions
 Works on the selected phones, or on ALL ready phones when nothing is selected.
 - **Send files** to the phone's Download folder (or drag files onto the list; `.apk` files get installed).
 - **Phone mic -> PC** (Android 11+) and **Phone camera back / front** (Android 12+).

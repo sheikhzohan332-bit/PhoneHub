@@ -3,4 +3,5 @@ scrcpy/
 *.bak
 devices.txt
 names.txt
+camera-rotation.txt
 screenshots/
