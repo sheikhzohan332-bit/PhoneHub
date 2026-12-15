@@ -4,7 +4,9 @@ Run many Android phones on a Windows PC over USB, WiFi or the internet, each in 
 
 ## Install on a PC
 1. Download: https://github.com/sheikhzohan332-bit/PhoneHub/archive/refs/heads/main.zip and unzip it.
-2. Double-click **FS REMOTE.bat**.
+2. Double-click **FS REMOTE.exe** (or **FS REMOTE.bat**).
+   - You can also send someone just `FS REMOTE.exe` on its own: the first time it runs, it downloads the app into `%LOCALAPPDATA%\FS REMOTE`.
+   - Windows may show "Windows protected your PC" the first time (the exe isn't signed): click **More info -> Run anyway**.
 3. First time only: click **Install scrcpy**.
 4. On each phone: Developer options -> USB debugging ON, plug in, tap **Allow**.
 
@@ -34,3 +36,5 @@ The app checks for updates every time it opens (or click **Check update**).
 1. Edit `PhoneHub.ps1`.
 2. Double-click **Publish Update.bat**, type the new version and a short note.
 3. Every installed app offers the update next time it opens.
+
+`FS REMOTE.exe` is only a launcher, so it does not change when you publish updates. Rebuild it only if you edit `tools\launcher.cs`: run `tools\build-exe.ps1`.
